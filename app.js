@@ -23,15 +23,31 @@ const fmt=d=>d?new Date(d).toLocaleString('ar-EG',{weekday:'short',day:'numeric'
 const left=d=>{const m=Math.round((new Date(d)-Date.now())/60000),a=Math.abs(m);const t=a<60?a+' دقيقة':a<1440?Math.round(a/60)+' ساعة':Math.round(a/1440)+' يوم';return m>=0?'باقي '+t:'متأخر '+t};
 const dayKey=d=>{d=new Date(d);return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate()};
 
+const onDay=(x,k)=>[x.begin,x.due].some(d=>d&&dayKey(d)===k);
 let tab=0,cur=null,calM=new Date(),calSel=dayKey(Date.now()),period=0;
 
+const P={users:'<circle cx="9" cy="8" r="3.2"/><path d="M3 19c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5M16 5.2a3.2 3.2 0 010 5.8M18 14c1.9.8 3 2.6 3 5"/>',
+cal:'<rect x="4" y="5" width="16" height="15" rx="2.5"/><path d="M4 10h16M8 3v4M16 3v4"/>',chart:'<path d="M5 20v-8M12 20V5M19 20v-5"/>',
+play:'<path d="M8 5.5v13l10-6.5z"/>',stop:'<rect x="6.5" y="6.5" width="11" height="11" rx="2"/>',timer:'<circle cx="12" cy="13" r="7.5"/><path d="M12 9.5V13l2.5 1.5M9.5 2.5h5"/>',
+check:'<path d="M5 12.5l4.5 4.5L19 7.5"/>',more:'<path d="M5.5 12h.01M12 12h.01M18.5 12h.01"/>',back:'<path d="M5 12h14M13 6l6 6-6 6"/>',
+edit:'<path d="M5 19h3.5L19 8.5 15.500 5 5 15.500zM13.500 7l3.500 3.500"/>',order:'<path d="M8 19V5M4.500 8.500L8 5l3.500 3.500M16 5v14M12.500 15.500L16 19l3.500-3.500"/>',
+swap:'<path d="M5 8h13M14.500 4.500L18 8l-3.500 3.500M19 16H6M9.500 12.500L6 16l3.500 3.500"/>',trash:'<path d="M4 7h16M9 7V4.500h6V7M6.500 7l1 13h9l1-13"/>'};
+const ic=k=>`<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${P[k]}</svg>`;
+const late=n=>n.due&&!n.done&&new Date(n.due)<Date.now();
+const running=n=>S.timer&&tree(n).some(x=>x.id===S.timer.node);
+const badge=n=>n.done?['ok','تم']:running(n)?['ok','قيد التنفيذ']:late(n)?['bad','متأخر']:null;
 function row(n,showPath){
-  const s=n.done?score(n):null;
-  const info=[showPath?chain(n).slice(0,-1).map(x=>x.name).join(' › '):'',n.due?fmt(n.due)+(n.done?'':' · '+left(n.due)):'',plan(n)?'المخطط '+dur(plan(n)*60000):'',spent(n)?'المستغرق '+dur(spent(n)):'',n.tag?'#'+n.tag:'',s!=null?'التقييم '+Math.round(s):''].filter(Boolean);
-  return `<div class="row p${n.prio||''} ${n.done?'done':''}" data-id="${n.id}">
-  ${n.type?`<button class="chk" data-done="${n.id}" aria-label="إنهاء">${n.done?'✓':''}</button>`:''}
-  <div class="t"><b>${esc(n.name)}</b><small>${info.map(esc).join(' · ')}</small></div>
-  <button data-menu="${n.id}" aria-label="خيارات">⋯</button></div>`;
+  const s=n.done?score(n):null,b=badge(n),c=kids(n.id);
+  const info=[c.length?`${PLUR[n.type+1]}: ${c.filter(x=>x.done).length} من ${c.length}`:'',plan(n)?'مخطط '+dur(plan(n)*60000):'',spent(n)?'مستغرق '+dur(spent(n)):'',s!=null?'تقييم '+Math.round(s):''].filter(Boolean);
+  const when=[n.begin&&!n.done?'البداية '+fmt(n.begin):'',n.due?'التسليم '+fmt(n.due)+(n.done?'':' ('+left(n.due)+')'):''].filter(Boolean);
+  const meta=[n.prio===3?PRIO[3]:'',n.tag?'#'+n.tag:''].filter(Boolean);
+  return `<div class="row ${n.done?'done':''}" data-id="${n.id}">
+  ${n.type?`<button class="chk" data-done="${n.id}" aria-label="إنهاء">${n.done?ic('check'):''}</button>`:''}
+  <div class="t">${showPath&&chain(n).length>1?`<small class="trail">${chain(n).slice(0,-1).map(x=>esc(x.name)).join(' ‹ ')}</small>`:''}<b>${esc(n.name)}</b>
+  ${b?`<span class="badge ${b[0]}">${b[1]}</span>`:''}
+  ${[info,when,meta].filter(a=>a.length).map(a=>`<small>${esc(a.join(' · '))}</small>`).join('')}</div>
+  ${n.type&&!n.done&&!running(n)?`<button class="icon" data-start="${n.id}" aria-label="ابدأ التايمر">${ic('play')}</button>`:''}
+  <button class="icon" data-menu="${n.id}" aria-label="خيارات">${ic('more')}</button></div>`;
 }
 const open=()=>S.nodes.filter(n=>n.type&&!n.done);
 const byPrio=(a,b)=>(b.prio||0)-(a.prio||0)||new Date(a.due||'2999')-new Date(b.due||'2999');
@@ -41,7 +57,7 @@ function render(){
   let h='',m='';
   if(tab===0){
     const level=n?n.type+1:0;
-    h=`<h1>${n?'<button data-go="'+(n.parent||'')+'" aria-label="رجوع">→</button>':''}<span>${esc(n?n.name:'العملاء')}</span></h1>`;
+    h=`<h1>${n?'<button class="icon" data-go="'+(n.parent||'')+'" aria-label="رجوع">'+ic('back')+'</button>':''}<span>${esc(n?n.name:'العملاء')}</span></h1>`;
     if(n)h+=`<div class="path"><a data-go="">العملاء</a>${chain(n).map(x=>` ‹ <a data-go="${x.id}">${esc(x.name)}</a>`).join('')}</div>`;
     if(n)m+=row(n);
     if(level<4){
@@ -53,15 +69,15 @@ function render(){
     if(!n)m+=`<h2>النسخ الاحتياطي</h2><button data-act="export">حفظ نسخة</button> <button data-act="import">استرجاع نسخة</button>`;
   }else if(tab===1){
     h='<h1>المواعيد</h1>';
-    const next=open().filter(x=>x.due).sort((a,b)=>new Date(a.due)-new Date(b.due))[0];
-    if(next)m+='<h2>اللي جاي عليك</h2>'+row(next,1)+`<button class="pri" data-start="${next.id}">▶ ابدأ دلوقتي</button>`;
+    const at=x=>new Date(x.begin||x.due);const next=open().filter(x=>x.begin||x.due).sort((a,b)=>at(a)-at(b))[0];
+    if(next)m+='<h2>اللي جاي عليك</h2>'+row(next,1);
     m+='<h2>الأهم فالأقل</h2>'+(open().sort(byPrio).slice(0,6).map(x=>row(x,1)).join('')||'<div class="empty">مفيش حاجة مفتوحة.</div>');
-    m+='<h2>التايم لاين</h2>'+open().filter(x=>x.due).sort((a,b)=>new Date(a.due)-new Date(b.due)).map(x=>row(x,1)).join('');
-    m+='<button data-act="ics">📅 ابعت المواعيد لتقويم الجهاز</button>';
+    m+='<h2>التايم لاين</h2>'+open().filter(x=>x.begin||x.due).sort((a,b)=>at(a)-at(b)).map(x=>row(x,1)).join('');
+    m+=`<button data-act="ics">${ic('cal')} ابعت المواعيد لتقويم الجهاز</button>`;
     const y=calM.getFullYear(),mo=calM.getMonth(),first=(new Date(y,mo,1).getDay()+1)%7,count=new Date(y,mo+1,0).getDate();
     m+=`<h2><button data-cal="-1">‹ السابق</button> ${calM.toLocaleString('ar-EG',{month:'long',year:'numeric'})} <button data-cal="1">التالي ›</button></h2><div class="cal">`+['سبت','أحد','اثنين','ثلاثاء','أربعاء','خميس','جمعة'].map(d=>`<small>${d}</small>`).join('')+'<span></span>'.repeat(first);
-    for(let d=1;d<=count;d++){const k=dayKey(new Date(y,mo,d)),c=S.nodes.filter(x=>x.due&&dayKey(x.due)===k).length;m+=`<button class="${c?'has':''} ${k===calSel?'sel':''}" data-day="${k}">${d}${c?'<br>•'+c:''}</button>`}
-    m+='</div><h2>مواعيد اليوم المختار</h2>'+(S.nodes.filter(x=>x.due&&dayKey(x.due)===calSel).map(x=>row(x,1)).join('')||'<div class="empty">مفيش مواعيد.</div>');
+    for(let d=1;d<=count;d++){const k=dayKey(new Date(y,mo,d)),c=S.nodes.filter(x=>onDay(x,k)).length;m+=`<button class="${c?'has':''} ${k===calSel?'sel':''}" data-day="${k}">${d}${c?'<br>•'+c:''}</button>`}
+    m+='</div><h2>مواعيد اليوم المختار</h2>'+(S.nodes.filter(x=>onDay(x,calSel)).map(x=>row(x,1)).join('')||'<div class="empty">مفيش مواعيد.</div>');
   }else{
     h='<h1>الإحصائيات</h1>';
     const now=new Date(),d0=new Date(now.getFullYear(),now.getMonth(),now.getDate());
@@ -81,13 +97,13 @@ function render(){
     let prev=null;const rows=Object.keys(months).sort().map(k=>{const v=avg(months[k]),diff=prev==null?'':v>prev?` ▲ ${v-prev}`:v<prev?` ▼ ${prev-v}`:' =';prev=v;return `<p>${k}: <b>${v}</b>/100${diff}</p><div class="meter"><i style="width:${v}%"></i></div>`});
     m+=rows.reverse().join('')||'<div class="empty">التقييم بيظهر بعد ما تخلص تاسك ليها وقت مخطط ومتسجل عليها تايمر.</div>';
   }
-  $('#head').innerHTML=h;$('#main').innerHTML=m;
-  $('#nav').innerHTML=['👥 العملاء','🗓 المواعيد','📊 الإحصائيات'].map((t,i)=>`<button class="${i===tab?'on':''}" data-tab="${i}">${t}</button>`).join('');
+  $('#head').innerHTML=h.replace('</h1>',`<button class="icon end" data-act="pick" aria-label="ابدأ تايمر">${ic('timer')}</button></h1>`);$('#main').innerHTML=m;
+  $('#nav').innerHTML=[['users','العملاء'],['cal','المواعيد'],['chart','الإحصائيات']].map(([k,t],i)=>`<button class="${i===tab?'on':''}" data-tab="${i}">${ic(k)}<span>${t}</span></button>`).join('');
   bar();
 }
 function bar(){
   const t=S.timer,n=t&&get(t.node);
-  $('#bar').innerHTML=n?`<button class="pri" data-act="stop">⏹ ${clock(Date.now()-t.start)} · ${esc(n.name)}</button>`:'<button class="pri" data-act="pick">▶ ابدأ تايمر</button>';
+  $('#bar').innerHTML=n?`<div class="pill"><i class="dot"></i><span class="name">${esc(n.name)}</span><time>${clock(Date.now()-t.start)}</time><button class="icon" data-act="stop" aria-label="إيقاف">${ic('stop')}</button></div>`:'';
 }
 
 function dialog(html){const d=$('#dlg');d.innerHTML=html+'<div class="stack"><button data-act="close">إغلاق</button></div>';if(!d.open)d.showModal()}
@@ -101,7 +117,8 @@ function form(type,node,parent){
   dialog(`<h2>${node?'تعديل':'إضافة'} ${TYPES[type]}</h2><form id="f" data-type="${type}" data-id="${node?node.id:''}">
   <label>الاسم<input name="name" required value="${esc(v.name)}"></label>
   ${type?`<label>تابع لـ<select name="parent">${parents.map(p=>`<option value="${p.id}" ${p.id===(node?node.parent:parent)?'selected':''}>${esc(chain(p).map(x=>x.name).join(' › '))}</option>`).join('')}</select></label>`:''}
-  <label>الديدلاين<input type="datetime-local" name="due" value="${local(v.due)}"></label>
+  <label>ميعاد البداية<input type="datetime-local" name="begin" value="${local(v.begin)}"></label>
+  <label>الديدلاين (آخر ميعاد للتسليم)<input type="datetime-local" name="due" value="${local(v.due)}"></label>
   <label>المدة المخططة (بالدقايق)<input type="number" min="0" name="plan" value="${v.plan||''}"></label>
   <label>الأهمية<select name="prio">${[3,2,1].map(p=>`<option value="${p}" ${p==v.prio?'selected':''}>${PRIO[p]}</option>`).join('')}</select></label>
   <label>التذكير قبلها بـ (دقايق)<input type="number" min="0" name="remind" value="${v.remind??30}"></label>
@@ -111,11 +128,11 @@ function form(type,node,parent){
 function menu(id){
   const n=get(id);if(!n)return;
   dialog(`<h2>${esc(n.name)}</h2><div class="stack">
-  <button data-edit="${id}">✏️ تعديل (الاسم، الوقت، المدة، التذكير، الأهمية، Tag، المكان)</button>
-  ${n.type?`<button data-start="${id}">▶ ابدأ تايمر</button>`:''}
-  <button data-reorder="${id}">↕️ بدّل ترتيبه مع...</button>
-  ${n.type===2?`<button data-swap="${id}">🔁 بدّل ميعاد المهمة (مرة واحدة للمشروع)</button>`:''}
-  <button data-del="${id}">🗑 حذف</button></div>`);
+  <button data-edit="${id}">${ic('edit')} تعديل (الاسم، الوقت، المدة، التذكير، الأهمية، Tag، المكان)</button>
+  ${n.type?`<button data-start="${id}">${ic('play')} ابدأ تايمر</button>`:''}
+  <button data-reorder="${id}">${ic('order')} بدّل ترتيبه مع...</button>
+  ${n.type===2?`<button data-swap="${id}">${ic('swap')} بدّل ميعاد المهمة (مرة واحدة للمشروع)</button>`:''}
+  <button class="danger" data-del="${id}">${ic('trash')} حذف</button></div>`);
 }
 function start(id){stop();S.timer={node:id,start:Date.now()};save();close();render()}
 function stop(){if(!S.timer)return;S.sessions.push({node:S.timer.node,start:S.timer.start,end:Date.now()});S.timer=null;save()}
@@ -132,7 +149,7 @@ function download(name,text,type){const a=document.createElement('a');a.href=URL
 function ics(){
   const z=d=>new Date(d).toISOString().replace(/[-:]|\.\d{3}/g,'');
   const t=s=>String(s).replace(/([\\;,])/g,'\\$1');
-  const ev=open().filter(n=>n.due&&new Date(n.due)>Date.now()).map(n=>['BEGIN:VEVENT','UID:'+n.id+'@modeer','DTSTAMP:'+z(Date.now()),'DTSTART:'+z(n.due),'DURATION:PT'+(plan(n)||30)+'M','SUMMARY:'+t(chain(n).map(x=>x.name).join(' - ')),'BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:'+t(n.name),'TRIGGER:-PT'+(n.remind??30)+'M','END:VALARM','END:VEVENT'].join('\r\n'));
+  const ev=open().flatMap(n=>[n.due&&[n,n.due,''],n.begin&&[n,n.begin,'-b']]).filter(x=>x&&new Date(x[1])>Date.now()).map(([n,when,k])=>['BEGIN:VEVENT','UID:'+n.id+k+'@modeer','DTSTAMP:'+z(Date.now()),'DTSTART:'+z(when),'DURATION:PT'+(plan(n)||30)+'M','SUMMARY:'+(k?'ابدأ: ':'تسليم: ')+t(chain(n).map(x=>x.name).join(' - ')),'BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:'+t(n.name),'TRIGGER:-PT'+(n.remind??30)+'M','END:VALARM','END:VEVENT'].join('\r\n'));
   if(!ev.length)return dialog('<p>مفيش مواعيد جاية.</p>');
   download('modeer.ics',['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//modeer//AR',...ev,'END:VCALENDAR'].join('\r\n'),'text/calendar');
 }
@@ -173,7 +190,7 @@ addEventListener('click',e=>{
     if(p.swapped)return dialog('<p>استخدمت التبديل الوحيد للمشروع ده.</p>');
     const others=open().filter(x=>x.type===2&&x.parent===p.id&&x.id!==n.id);
     dialog('<h2>بدّل ميعادها مع</h2><div class="stack">'+(others.map(x=>`<button data-swapwith="${x.id}" data-src="${n.id}">${esc(x.name)} ${esc(fmt(x.due))}</button>`).join('')||'<p>مفيش تاسك تانية مفتوحة في المشروع.</p>')+'</div>')}
-  else if(d.swapwith){const a=get(d.src),b=get(d.swapwith);[a.due,b.due]=[b.due,a.due];get(a.parent).swapped=true;save();close();render()}
+  else if(d.swapwith){const a=get(d.src),b=get(d.swapwith);[a.due,b.due]=[b.due,a.due];[a.begin,b.begin]=[b.begin,a.begin];get(a.parent).swapped=true;save();close();render()}
   else if(d.del){if(confirm('حذف العنصر وكل اللي جواه؟')){const ids=new Set(tree(get(d.del)).map(x=>x.id));if(S.timer&&ids.has(S.timer.node))S.timer=null;S.nodes=S.nodes.filter(x=>!ids.has(x.id));S.sessions=S.sessions.filter(x=>!ids.has(x.node));save();close();render()}}
   else if(d.act){({close,pick,stop:()=>{stop();render()},ics,export:()=>download('modeer-backup.json',JSON.stringify(S),'application/json'),import:importFile})[d.act]()}
   else if(el.classList.contains('row')){tab=0;cur=d.id;render()}
@@ -183,16 +200,20 @@ addEventListener('submit',e=>{
   const n=f.dataset.id?get(f.dataset.id):{id:uid(),type,parent:null,order:Date.now()};
   if(!v.name.trim())return;
   if(n.due!==v.due)delete S.notified[n.id];
-  Object.assign(n,{name:v.name.trim(),parent:v.parent||null,due:v.due,plan:+v.plan||0,prio:+v.prio,remind:+v.remind||0,tag:v.tag.trim()});
+  if(n.begin!==v.begin)delete S.notified[n.id+':b'];
+  Object.assign(n,{name:v.name.trim(),parent:v.parent||null,begin:v.begin,due:v.due,plan:+v.plan||0,prio:+v.prio,remind:+v.remind||0,tag:v.tag.trim()});
   if(!f.dataset.id)S.nodes.push(n);
   save();close();render();
 });
 function remind(){
-  const due=open().find(n=>n.due&&!S.notified[n.id]&&Date.now()>=new Date(n.due)-(n.remind??30)*6e4);
-  if(!due||$('#dlg').open)return;
-  S.notified[due.id]=1;save();
-  dialog(`<h2>⏰ ${esc(due.name)}</h2><p>${esc(left(due.due))}</p><div class="stack"><button class="pri" data-start="${due.id}">▶ ابدأ التايمر</button></div>`);
-  if(window.Notification&&Notification.permission==='granted')navigator.serviceWorker?.ready.then(r=>r.showNotification('مديري',{body:due.name+' · '+left(due.due)}));
+  if($('#dlg').open)return;
+  const l=open(),now=Date.now();
+  let key,head,text,n=l.find(n=>n.begin&&!S.notified[n.id+':b']&&now>=+new Date(n.begin)&&!running(n));
+  if(n){key=n.id+':b';head='وقت البداية';text=n.name}
+  else{n=l.find(n=>n.due&&!S.notified[n.id]&&now>=new Date(n.due)-(n.remind??30)*6e4);if(!n)return;key=n.id;head=n.name;text=left(n.due)}
+  S.notified[key]=1;save();
+  dialog(`<h2>${esc(head)}</h2><p>${esc(text)}</p><div class="stack"><button class="pri" data-start="${n.id}">${ic('play')} ابدأ التايمر</button></div>`);
+  if(window.Notification&&Notification.permission==='granted')navigator.serviceWorker?.ready.then(r=>r.showNotification('مديري',{body:head+' · '+text}));
 }
 addEventListener('pointerup',()=>{if(window.Notification&&Notification.permission==='default')Notification.requestPermission()},{once:true});
 setInterval(()=>{if(S.timer)bar();remind()},1000);
