@@ -4,7 +4,20 @@ const TYPES=['عميل','مشروع','تاسك','مسار'], PLUR=['العملا
 const PRIO={3:'مهم جدًا',2:'متوسط',1:'عادي'};
 let S={nodes:[],sessions:[],timer:null,notified:{}};
 try{const r=localStorage.getItem(KEY);if(r)S=Object.assign(S,JSON.parse(r))}catch(e){alert('تعذر قراءة البيانات المحفوظة')}
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){alert('تعذر الحفظ على الجهاز')}};
+// تتبع التغييرات عشان المزامنة تدمج بدل ما تستبدل
+const body=n=>JSON.stringify({...n,mod:undefined});
+let snap,snapTimer,syncLater;
+const remember=()=>{snap=new Map(S.nodes.map(n=>[n.id,body(n)]));snapTimer=JSON.stringify(S.timer)};
+const persist=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){alert('تعذر الحفظ على الجهاز')}};
+S.deleted=S.deleted||{};remember();
+const save=()=>{
+  const now=Date.now();S.deleted=S.deleted||{};
+  for(const n of S.nodes){if(snap.get(n.id)!==body(n))n.mod=now;snap.delete(n.id);delete S.deleted[n.id]}
+  for(const id of snap.keys())S.deleted[id]=now;
+  if(JSON.stringify(S.timer)!==snapTimer)S.timerMod=now;
+  remember();persist();
+  clearTimeout(syncLater);syncLater=setTimeout(()=>sync(),3000);
+};
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
@@ -66,6 +79,7 @@ function render(){
       m+=`<button class="pri" data-add="${level}">+ ${TYPES[level]}</button> `;
       if(level===3)m+='<button data-tpl="1">+ تصوير، مونتاج، نشر، بوستات</button>';
     }
+    if(!n)m+=`<h2>المزامنة</h2><button data-act="syncform">${cfg?'الإعدادات':'تفعيل المزامنة'}</button> ${cfg?'<button data-act="syncnow">زامن دلوقتي</button>':''}<p class="note" id="sync">${esc(syncMsg)}</p>`;
     if(!n)m+=`<h2>النسخ الاحتياطي</h2><button data-act="export">حفظ نسخة</button> <button data-act="import">استرجاع نسخة</button>`;
   }else if(tab===1){
     h='<h1>المواعيد</h1>';
@@ -163,6 +177,62 @@ function pick(){
   dialog('<h2>هتشتغل على إيه؟</h2><div class="stack">'+(l.map(n=>`<button data-start="${n.id}">${esc(chain(n).map(x=>x.name).join(' › '))}</button>`).join('')||'<p>ضيف مشروع أو تاسك الأول.</p>')+'</div>');
 }
 
+// ===== المزامنة: ملف data.json في ريبو GitHub خاص =====
+const SKEY='modeer-sync';
+let cfg=null,syncing=false,syncMsg='';
+try{cfg=JSON.parse(localStorage.getItem(SKEY))}catch(e){}
+function merge(a,b){
+  const deleted={...a.deleted};
+  for(const [id,t] of Object.entries(b.deleted||{}))deleted[id]=Math.max(t,deleted[id]||0);
+  const m=new Map();
+  for(const n of [...b.nodes,...a.nodes]){const o=m.get(n.id);if(!o||(n.mod||0)>=(o.mod||0))m.set(n.id,n)}
+  for(const [id,n] of m)if(deleted[id]>=(n.mod||0))m.delete(id);else delete deleted[id];
+  const ses=new Map();
+  for(const x of [...b.sessions,...a.sessions]){const k=x.node+x.start,o=ses.get(k);if(!o||x.end<o.end)ses.set(k,x)}
+  const newer=(b.timerMod||0)>(a.timerMod||0)?b:a;
+  let timer=newer.timer;
+  if(timer&&(!m.has(timer.node)||ses.has(timer.node+timer.start)))timer=null;
+  return {nodes:[...m.values()].sort((x,y)=>x.id<y.id?-1:1),sessions:[...ses.values()].filter(x=>m.has(x.node)).sort((x,y)=>x.start-y.start||(x.node<y.node?-1:1)),deleted,timer,timerMod:newer.timerMod||0};
+}
+const enc=t=>{const u=new TextEncoder().encode(t);let b='';for(const c of u)b+=String.fromCharCode(c);return btoa(b)};
+const gh=(path,opt={},accept='application/vnd.github+json')=>fetch('https://api.github.com/repos/'+cfg.repo+path,{...opt,cache:'no-store',headers:{Authorization:'Bearer '+cfg.token,Accept:accept}});
+function status(t){syncMsg=t;const e=$('#sync');if(e)e.textContent=t}
+async function sync(retry){
+  if(!cfg||syncing)return;
+  if(!navigator.onLine)return status('من غير نت، هتتزامن لما يرجع');
+  syncing=true;status('بتتزامن...');
+  try{
+    const info=await gh('');
+    if(!info.ok)throw new Error(info.status===401?'الـ Token غلط أو انتهى':'مش لاقي الريبو أو الـ Token ملوش صلاحية عليه');
+    if(!(await info.json()).private)throw new Error('الريبو ده عام. لازم يكون Private');
+    const r=await gh('/contents/data.json');let remote=null,sha;
+    if(r.ok){sha=(await r.json()).sha;const raw=await gh('/contents/data.json',{},'application/vnd.github.raw+json');if(!raw.ok)throw new Error('تعذر قراءة البيانات');remote=await raw.json()}
+    else if(r.status!==404)throw new Error('خطأ '+r.status);
+    const mine={nodes:S.nodes,sessions:S.sessions,deleted:S.deleted,timer:S.timer,timerMod:S.timerMod||0};
+    const all=remote?merge(mine,remote):merge(mine,{nodes:[],sessions:[]});
+    const before=JSON.stringify(merge(mine,{nodes:[],sessions:[]}));
+    Object.assign(S,all);remember();persist();
+    if(JSON.stringify(all)!==before){render()}
+    if(!remote||JSON.stringify(merge(remote,{nodes:[],sessions:[]}))!==JSON.stringify(all)){
+      const w=await gh('/contents/data.json',{method:'PUT',body:JSON.stringify({message:'sync',content:enc(JSON.stringify(all)),sha})});
+      if((w.status===409||w.status===422)&&!retry){syncing=false;return sync(true)}
+      if(!w.ok)throw new Error(w.status===403||w.status===404?'الـ Token محتاج صلاحية Contents: Read and write':'خطأ في الرفع '+w.status);
+    }
+    status('آخر مزامنة '+new Date().toLocaleTimeString('ar-EG',{hour:'numeric',minute:'2-digit'}));
+  }catch(e){status('المزامنة فشلت: '+e.message)}
+  syncing=false;
+}
+function syncForm(){
+  dialog(`<h2>المزامنة</h2><form id="s">
+  <label>الريبو الخاص<input name="repo" dir="ltr" required value="${esc(cfg?.repo||'hemarahiim-dotcom/modeer-data')}"></label>
+  <label>Token<input name="token" type="password" dir="ltr" required autocomplete="off" value="${esc(cfg?.token)}"></label>
+  <div class="stack"><button class="pri">حفظ ومزامنة</button>${cfg?'<button type="button" class="danger" data-act="unsync">إيقاف المزامنة على الجهاز ده</button>':''}</div></form>`);
+}
+function unsync(){cfg=null;localStorage.removeItem(SKEY);syncMsg='';close();render()}
+addEventListener('online',()=>sync());
+addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')sync()});
+setInterval(()=>{if(document.visibilityState==='visible')sync()},60000);
+
 let press,long=false,sx,sy;
 addEventListener('pointerdown',e=>{long=false;const r=e.target.closest('.row');if(!r||e.target.closest('button'))return;sx=e.clientX;sy=e.clientY;press=setTimeout(()=>{long=true;menu(r.dataset.id)},300)});
 addEventListener('pointermove',e=>{if(Math.hypot(e.clientX-sx,e.clientY-sy)>10)clearTimeout(press)});
@@ -192,11 +262,12 @@ addEventListener('click',e=>{
     dialog('<h2>بدّل ميعادها مع</h2><div class="stack">'+(others.map(x=>`<button data-swapwith="${x.id}" data-src="${n.id}">${esc(x.name)} ${esc(fmt(x.due))}</button>`).join('')||'<p>مفيش تاسك تانية مفتوحة في المشروع.</p>')+'</div>')}
   else if(d.swapwith){const a=get(d.src),b=get(d.swapwith);[a.due,b.due]=[b.due,a.due];[a.begin,b.begin]=[b.begin,a.begin];get(a.parent).swapped=true;save();close();render()}
   else if(d.del){if(confirm('حذف العنصر وكل اللي جواه؟')){const ids=new Set(tree(get(d.del)).map(x=>x.id));if(S.timer&&ids.has(S.timer.node))S.timer=null;S.nodes=S.nodes.filter(x=>!ids.has(x.id));S.sessions=S.sessions.filter(x=>!ids.has(x.node));save();close();render()}}
-  else if(d.act){({close,pick,stop:()=>{stop();render()},ics,export:()=>download('modeer-backup.json',JSON.stringify(S),'application/json'),import:importFile})[d.act]()}
+  else if(d.act){({close,pick,stop:()=>{stop();render()},ics,export:()=>download('modeer-backup.json',JSON.stringify(S),'application/json'),import:importFile,syncform:syncForm,syncnow:()=>sync(),unsync})[d.act]()}
   else if(el.classList.contains('row')){tab=0;cur=d.id;render()}
 });
 addEventListener('submit',e=>{
   e.preventDefault();const f=e.target,v=Object.fromEntries(new FormData(f)),type=+f.dataset.type;
+  if(f.id==='s'){cfg={repo:v.repo.trim(),token:v.token.trim()};try{localStorage.setItem(SKEY,JSON.stringify(cfg))}catch(e){}close();render();sync();return}
   const n=f.dataset.id?get(f.dataset.id):{id:uid(),type,parent:null,order:Date.now()};
   if(!v.name.trim())return;
   if(n.due!==v.due)delete S.notified[n.id];
@@ -218,6 +289,7 @@ function remind(){
 addEventListener('pointerup',()=>{if(window.Notification&&Notification.permission==='default')Notification.requestPermission()},{once:true});
 setInterval(()=>{if(S.timer)bar();remind()},1000);
 render();
+sync();
 const q=new URLSearchParams(location.search).get('a');
 if(q==='client')form(0);if(q==='task')form(2);if(q==='project')form(1);if(q==='timer')pick();
 if(q)history.replaceState(null,'',location.pathname);
