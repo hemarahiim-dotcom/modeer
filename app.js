@@ -1,0 +1,204 @@
+'use strict';
+const KEY='modeer-v1';
+const TYPES=['عميل','مشروع','تاسك','مسار'], PLUR=['العملاء','المشاريع','التاسكات','المسارات'];
+const PRIO={3:'مهم جدًا',2:'متوسط',1:'عادي'};
+let S={nodes:[],sessions:[],timer:null,notified:{}};
+try{const r=localStorage.getItem(KEY);if(r)S=Object.assign(S,JSON.parse(r))}catch(e){alert('تعذر قراءة البيانات المحفوظة')}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){alert('تعذر الحفظ على الجهاز')}};
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const get=id=>S.nodes.find(n=>n.id===id);
+const kids=id=>S.nodes.filter(n=>n.parent===id).sort((a,b)=>a.order-b.order);
+const chain=n=>{const a=[];while(n){a.unshift(n);n=get(n.parent)}return a};
+const tree=n=>[n,...kids(n.id).flatMap(tree)];
+const spent=n=>{const ids=new Set(tree(n).map(x=>x.id));let t=S.sessions.filter(s=>ids.has(s.node)).reduce((a,s)=>a+s.end-s.start,0);if(S.timer&&ids.has(S.timer.node))t+=Date.now()-S.timer.start;return t};
+const plan=n=>n.plan||kids(n.id).reduce((a,c)=>a+plan(c),0);
+// الدقيقة الزيادة عن الوقت المخطط = خصم 0.5 من 100
+const score=n=>{const p=plan(n),m=spent(n)/60000;return p&&m?Math.max(0,100-Math.max(0,m-p)*0.5):null};
+const avg=a=>a.length?Math.round(a.reduce((x,y)=>x+y,0)/a.length):null;
+const dur=ms=>{const m=Math.round(ms/60000);return m<60?m+' د':Math.floor(m/60)+' س '+(m%60?m%60+' د':'')};
+const clock=ms=>{const s=Math.floor(ms/1000);return [s/3600,s/60%60,s%60].map(v=>String(Math.floor(v)).padStart(2,'0')).join(':')};
+const fmt=d=>d?new Date(d).toLocaleString('ar-EG',{weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'}):'';
+const left=d=>{const m=Math.round((new Date(d)-Date.now())/60000),a=Math.abs(m);const t=a<60?a+' دقيقة':a<1440?Math.round(a/60)+' ساعة':Math.round(a/1440)+' يوم';return m>=0?'باقي '+t:'متأخر '+t};
+const dayKey=d=>{d=new Date(d);return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate()};
+
+let tab=0,cur=null,calM=new Date(),calSel=dayKey(Date.now()),period=0;
+
+function row(n,showPath){
+  const s=n.done?score(n):null;
+  const info=[showPath?chain(n).slice(0,-1).map(x=>x.name).join(' › '):'',n.due?fmt(n.due)+(n.done?'':' · '+left(n.due)):'',plan(n)?'المخطط '+dur(plan(n)*60000):'',spent(n)?'المستغرق '+dur(spent(n)):'',n.tag?'#'+n.tag:'',s!=null?'التقييم '+Math.round(s):''].filter(Boolean);
+  return `<div class="row p${n.prio||''} ${n.done?'done':''}" data-id="${n.id}">
+  ${n.type?`<button class="chk" data-done="${n.id}" aria-label="إنهاء">${n.done?'✓':''}</button>`:''}
+  <div class="t"><b>${esc(n.name)}</b><small>${info.map(esc).join(' · ')}</small></div>
+  <button data-menu="${n.id}" aria-label="خيارات">⋯</button></div>`;
+}
+const open=()=>S.nodes.filter(n=>n.type&&!n.done);
+const byPrio=(a,b)=>(b.prio||0)-(a.prio||0)||new Date(a.due||'2999')-new Date(b.due||'2999');
+
+function render(){
+  const n=cur&&get(cur);if(cur&&!n)cur=null;
+  let h='',m='';
+  if(tab===0){
+    const level=n?n.type+1:0;
+    h=`<h1>${n?'<button data-go="'+(n.parent||'')+'" aria-label="رجوع">→</button>':''}<span>${esc(n?n.name:'العملاء')}</span></h1>`;
+    if(n)h+=`<div class="path"><a data-go="">العملاء</a>${chain(n).map(x=>` ‹ <a data-go="${x.id}">${esc(x.name)}</a>`).join('')}</div>`;
+    if(n)m+=row(n);
+    if(level<4){
+      const list=kids(n?n.id:null);
+      m+=`<h2>${PLUR[level]}</h2>`+(list.map(x=>row(x)).join('')||'<div class="empty">لسه فاضي. ضيف أول واحد.</div>');
+      m+=`<button class="pri" data-add="${level}">+ ${TYPES[level]}</button> `;
+      if(level===3)m+='<button data-tpl="1">+ تصوير، مونتاج، نشر، بوستات</button>';
+    }
+    if(!n)m+=`<h2>النسخ الاحتياطي</h2><button data-act="export">حفظ نسخة</button> <button data-act="import">استرجاع نسخة</button>`;
+  }else if(tab===1){
+    h='<h1>المواعيد</h1>';
+    const next=open().filter(x=>x.due).sort((a,b)=>new Date(a.due)-new Date(b.due))[0];
+    if(next)m+='<h2>اللي جاي عليك</h2>'+row(next,1)+`<button class="pri" data-start="${next.id}">▶ ابدأ دلوقتي</button>`;
+    m+='<h2>الأهم فالأقل</h2>'+(open().sort(byPrio).slice(0,6).map(x=>row(x,1)).join('')||'<div class="empty">مفيش حاجة مفتوحة.</div>');
+    m+='<h2>التايم لاين</h2>'+open().filter(x=>x.due).sort((a,b)=>new Date(a.due)-new Date(b.due)).map(x=>row(x,1)).join('');
+    m+='<button data-act="ics">📅 ابعت المواعيد لتقويم الجهاز</button>';
+    const y=calM.getFullYear(),mo=calM.getMonth(),first=(new Date(y,mo,1).getDay()+1)%7,count=new Date(y,mo+1,0).getDate();
+    m+=`<h2><button data-cal="-1">‹ السابق</button> ${calM.toLocaleString('ar-EG',{month:'long',year:'numeric'})} <button data-cal="1">التالي ›</button></h2><div class="cal">`+['سبت','أحد','اثنين','ثلاثاء','أربعاء','خميس','جمعة'].map(d=>`<small>${d}</small>`).join('')+'<span></span>'.repeat(first);
+    for(let d=1;d<=count;d++){const k=dayKey(new Date(y,mo,d)),c=S.nodes.filter(x=>x.due&&dayKey(x.due)===k).length;m+=`<button class="${c?'has':''} ${k===calSel?'sel':''}" data-day="${k}">${d}${c?'<br>•'+c:''}</button>`}
+    m+='</div><h2>مواعيد اليوم المختار</h2>'+(S.nodes.filter(x=>x.due&&dayKey(x.due)===calSel).map(x=>row(x,1)).join('')||'<div class="empty">مفيش مواعيد.</div>');
+  }else{
+    h='<h1>الإحصائيات</h1>';
+    const now=new Date(),d0=new Date(now.getFullYear(),now.getMonth(),now.getDate());
+    const starts=[d0,new Date(d0-((d0.getDay()+1)%7)*864e5),new Date(now.getFullYear(),now.getMonth(),1),new Date(now.getFullYear(),0,1)];
+    const from=+starts[period];
+    m+=['اليوم','الأسبوع','الشهر','السنة'].map((t,i)=>`<button class="${i===period?'pri':''}" data-period="${i}">${t}</button>`).join(' ');
+    const done=S.nodes.filter(x=>x.type&&x.done>=from),sc=avg(done.map(score).filter(v=>v!=null));
+    const time=S.sessions.filter(s=>s.start>=from).reduce((a,s)=>a+s.end-s.start,0);
+    m+=`<div class="big">${sc??'—'}<small>${sc!=null?' / 100':''}</small></div><p style="text-align:center">وقت الشغل: ${dur(time)}</p><h2>الإنجاز</h2><table><tr><th></th><th>تم</th><th>لم يتم</th><th>التقييم</th></tr>`;
+    PLUR.forEach((name,t)=>{const all=S.nodes.filter(x=>x.type===t);
+      const fin=t?all.filter(x=>x.done>=from):all.filter(x=>kids(x.id).length&&kids(x.id).every(c=>c.done));
+      const not=t?all.filter(x=>!x.done&&(!x.due||new Date(x.due)<=Math.max(Date.now(),from))):all.filter(x=>!fin.includes(x));
+      const v=avg((t?fin:done.filter(x=>fin.some(c=>chain(x)[0]===c))).map(score).filter(z=>z!=null));
+      m+=`<tr><th>${name}</th><td>${fin.length}</td><td>${not.length}</td><td>${v??'—'}</td></tr>`});
+    m+='</table><h2>تطور الشهور</h2>';
+    const months={};S.nodes.filter(x=>x.type&&x.done).forEach(x=>{const v=score(x);if(v==null)return;const d=new Date(x.done),k=d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');(months[k]=months[k]||[]).push(v)});
+    let prev=null;const rows=Object.keys(months).sort().map(k=>{const v=avg(months[k]),diff=prev==null?'':v>prev?` ▲ ${v-prev}`:v<prev?` ▼ ${prev-v}`:' =';prev=v;return `<p>${k}: <b>${v}</b>/100${diff}</p><div class="meter"><i style="width:${v}%"></i></div>`});
+    m+=rows.reverse().join('')||'<div class="empty">التقييم بيظهر بعد ما تخلص تاسك ليها وقت مخطط ومتسجل عليها تايمر.</div>';
+  }
+  $('#head').innerHTML=h;$('#main').innerHTML=m;
+  $('#nav').innerHTML=['👥 العملاء','🗓 المواعيد','📊 الإحصائيات'].map((t,i)=>`<button class="${i===tab?'on':''}" data-tab="${i}">${t}</button>`).join('');
+  bar();
+}
+function bar(){
+  const t=S.timer,n=t&&get(t.node);
+  $('#bar').innerHTML=n?`<button class="pri" data-act="stop">⏹ ${clock(Date.now()-t.start)} · ${esc(n.name)}</button>`:'<button class="pri" data-act="pick">▶ ابدأ تايمر</button>';
+}
+
+function dialog(html){const d=$('#dlg');d.innerHTML=html+'<div class="stack"><button data-act="close">إغلاق</button></div>';if(!d.open)d.showModal()}
+const close=()=>$('#dlg').close();
+const local=d=>{if(!d)return'';d=new Date(d);return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,16)};
+
+function form(type,node,parent){
+  const v=node||{prio:2,remind:30};
+  const parents=type?S.nodes.filter(x=>x.type===type-1):[];
+  if(type&&!parents.length){dialog(`<p>ضيف ${TYPES[type-1]} الأول.</p>`);return}
+  dialog(`<h2>${node?'تعديل':'إضافة'} ${TYPES[type]}</h2><form id="f" data-type="${type}" data-id="${node?node.id:''}">
+  <label>الاسم<input name="name" required value="${esc(v.name)}"></label>
+  ${type?`<label>تابع لـ<select name="parent">${parents.map(p=>`<option value="${p.id}" ${p.id===(node?node.parent:parent)?'selected':''}>${esc(chain(p).map(x=>x.name).join(' › '))}</option>`).join('')}</select></label>`:''}
+  <label>الديدلاين<input type="datetime-local" name="due" value="${local(v.due)}"></label>
+  <label>المدة المخططة (بالدقايق)<input type="number" min="0" name="plan" value="${v.plan||''}"></label>
+  <label>الأهمية<select name="prio">${[3,2,1].map(p=>`<option value="${p}" ${p==v.prio?'selected':''}>${PRIO[p]}</option>`).join('')}</select></label>
+  <label>التذكير قبلها بـ (دقايق)<input type="number" min="0" name="remind" value="${v.remind??30}"></label>
+  <label>Tag<input name="tag" value="${esc(v.tag)}"></label>
+  <div class="stack"><button class="pri">حفظ</button></div></form>`);
+}
+function menu(id){
+  const n=get(id);if(!n)return;
+  dialog(`<h2>${esc(n.name)}</h2><div class="stack">
+  <button data-edit="${id}">✏️ تعديل (الاسم، الوقت، المدة، التذكير، الأهمية، Tag، المكان)</button>
+  ${n.type?`<button data-start="${id}">▶ ابدأ تايمر</button>`:''}
+  <button data-reorder="${id}">↕️ بدّل ترتيبه مع...</button>
+  ${n.type===2?`<button data-swap="${id}">🔁 بدّل ميعاد المهمة (مرة واحدة للمشروع)</button>`:''}
+  <button data-del="${id}">🗑 حذف</button></div>`);
+}
+function start(id){stop();S.timer={node:id,start:Date.now()};save();close();render()}
+function stop(){if(!S.timer)return;S.sessions.push({node:S.timer.node,start:S.timer.start,end:Date.now()});S.timer=null;save()}
+function toggle(id){
+  const n=get(id);
+  if(n.done){delete n.done}else{
+    if(S.timer&&tree(n).some(x=>x.id===S.timer.node))stop();
+    n.done=Date.now();const s=score(n);
+    if(s!=null)dialog(`<p style="text-align:center">خلصت «${esc(n.name)}»</p><div class="big">${Math.round(s)}/100</div>`);
+  }
+  save();render();
+}
+function download(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click()}
+function ics(){
+  const z=d=>new Date(d).toISOString().replace(/[-:]|\.\d{3}/g,'');
+  const t=s=>String(s).replace(/([\\;,])/g,'\\$1');
+  const ev=open().filter(n=>n.due&&new Date(n.due)>Date.now()).map(n=>['BEGIN:VEVENT','UID:'+n.id+'@modeer','DTSTAMP:'+z(Date.now()),'DTSTART:'+z(n.due),'DURATION:PT'+(plan(n)||30)+'M','SUMMARY:'+t(chain(n).map(x=>x.name).join(' - ')),'BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:'+t(n.name),'TRIGGER:-PT'+(n.remind??30)+'M','END:VALARM','END:VEVENT'].join('\r\n'));
+  if(!ev.length)return dialog('<p>مفيش مواعيد جاية.</p>');
+  download('modeer.ics',['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//modeer//AR',...ev,'END:VCALENDAR'].join('\r\n'),'text/calendar');
+}
+function importFile(){
+  const i=document.createElement('input');i.type='file';i.accept='.json';
+  i.onchange=async()=>{try{const d=JSON.parse(await i.files[0].text());if(!Array.isArray(d.nodes)||!Array.isArray(d.sessions))throw 0;if(confirm('هيتم استبدال البيانات الحالية. موافق؟')){S=Object.assign({timer:null,notified:{}},d);cur=null;save();render()}}catch(e){alert('الملف مش نسخة صحيحة')}};
+  i.click();
+}
+function pick(){
+  const l=open().sort(byPrio);
+  dialog('<h2>هتشتغل على إيه؟</h2><div class="stack">'+(l.map(n=>`<button data-start="${n.id}">${esc(chain(n).map(x=>x.name).join(' › '))}</button>`).join('')||'<p>ضيف مشروع أو تاسك الأول.</p>')+'</div>');
+}
+
+let press,long=false,sx,sy;
+addEventListener('pointerdown',e=>{long=false;const r=e.target.closest('.row');if(!r||e.target.closest('button'))return;sx=e.clientX;sy=e.clientY;press=setTimeout(()=>{long=true;menu(r.dataset.id)},300)});
+addEventListener('pointermove',e=>{if(Math.hypot(e.clientX-sx,e.clientY-sy)>10)clearTimeout(press)});
+['pointerup','pointercancel'].forEach(t=>addEventListener(t,()=>clearTimeout(press)));
+addEventListener('contextmenu',e=>{const r=e.target.closest('.row');if(r){e.preventDefault();clearTimeout(press);menu(r.dataset.id)}});
+
+addEventListener('click',e=>{
+  if(long){long=false;e.preventDefault();return}
+  const el=e.target.closest('[data-tab],[data-go],[data-add],[data-tpl],[data-act],[data-cal],[data-day],[data-period],[data-done],[data-menu],[data-edit],[data-start],[data-reorder],[data-with],[data-swap],[data-swapwith],[data-del],.row');
+  if(!el)return;const d=el.dataset;
+  if(d.tab){tab=+d.tab;render()}
+  else if(d.go!==undefined){cur=d.go||null;render()}
+  else if(d.add){form(+d.add,null,cur)}
+  else if(d.tpl){['تصوير','مونتاج','نشر','بوستات'].forEach((name,i)=>S.nodes.push({id:uid(),type:3,parent:cur,name,prio:2,order:Date.now()+i}));save();render()}
+  else if(d.cal){calM=new Date(calM.getFullYear(),calM.getMonth()+ +d.cal,1);render()}
+  else if(d.day){calSel=d.day;render()}
+  else if(d.period){period=+d.period;render()}
+  else if(d.done){toggle(d.done)}
+  else if(d.menu){menu(d.menu)}
+  else if(d.edit){const n=get(d.edit);form(n.type,n)}
+  else if(d.start){start(d.start)}
+  else if(d.reorder){const n=get(d.reorder);dialog('<h2>بدّل مع</h2><div class="stack">'+kids(n.parent).filter(x=>x.id!==n.id).map(x=>`<button data-with="${x.id}" data-src="${n.id}">${esc(x.name)}</button>`).join('')+'</div>')}
+  else if(d.with){const a=get(d.src),b=get(d.with);[a.order,b.order]=[b.order,a.order];save();close();render()}
+  else if(d.swap){const n=get(d.swap),p=get(n.parent);
+    if(p.swapped)return dialog('<p>استخدمت التبديل الوحيد للمشروع ده.</p>');
+    const others=open().filter(x=>x.type===2&&x.parent===p.id&&x.id!==n.id);
+    dialog('<h2>بدّل ميعادها مع</h2><div class="stack">'+(others.map(x=>`<button data-swapwith="${x.id}" data-src="${n.id}">${esc(x.name)} ${esc(fmt(x.due))}</button>`).join('')||'<p>مفيش تاسك تانية مفتوحة في المشروع.</p>')+'</div>')}
+  else if(d.swapwith){const a=get(d.src),b=get(d.swapwith);[a.due,b.due]=[b.due,a.due];get(a.parent).swapped=true;save();close();render()}
+  else if(d.del){if(confirm('حذف العنصر وكل اللي جواه؟')){const ids=new Set(tree(get(d.del)).map(x=>x.id));if(S.timer&&ids.has(S.timer.node))S.timer=null;S.nodes=S.nodes.filter(x=>!ids.has(x.id));S.sessions=S.sessions.filter(x=>!ids.has(x.node));save();close();render()}}
+  else if(d.act){({close,pick,stop:()=>{stop();render()},ics,export:()=>download('modeer-backup.json',JSON.stringify(S),'application/json'),import:importFile})[d.act]()}
+  else if(el.classList.contains('row')){tab=0;cur=d.id;render()}
+});
+addEventListener('submit',e=>{
+  e.preventDefault();const f=e.target,v=Object.fromEntries(new FormData(f)),type=+f.dataset.type;
+  const n=f.dataset.id?get(f.dataset.id):{id:uid(),type,parent:null,order:Date.now()};
+  if(!v.name.trim())return;
+  if(n.due!==v.due)delete S.notified[n.id];
+  Object.assign(n,{name:v.name.trim(),parent:v.parent||null,due:v.due,plan:+v.plan||0,prio:+v.prio,remind:+v.remind||0,tag:v.tag.trim()});
+  if(!f.dataset.id)S.nodes.push(n);
+  save();close();render();
+});
+function remind(){
+  const due=open().find(n=>n.due&&!S.notified[n.id]&&Date.now()>=new Date(n.due)-(n.remind??30)*6e4);
+  if(!due||$('#dlg').open)return;
+  S.notified[due.id]=1;save();
+  dialog(`<h2>⏰ ${esc(due.name)}</h2><p>${esc(left(due.due))}</p><div class="stack"><button class="pri" data-start="${due.id}">▶ ابدأ التايمر</button></div>`);
+  if(window.Notification&&Notification.permission==='granted')navigator.serviceWorker?.ready.then(r=>r.showNotification('مديري',{body:due.name+' · '+left(due.due)}));
+}
+addEventListener('pointerup',()=>{if(window.Notification&&Notification.permission==='default')Notification.requestPermission()},{once:true});
+setInterval(()=>{if(S.timer)bar();remind()},1000);
+render();
+const q=new URLSearchParams(location.search).get('a');
+if(q==='client')form(0);if(q==='task')form(2);if(q==='project')form(1);if(q==='timer')pick();
+if(q)history.replaceState(null,'',location.pathname);
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js');
+navigator.storage?.persist?.();
